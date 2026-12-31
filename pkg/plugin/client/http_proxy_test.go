@@ -24,6 +24,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +32,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	v1 "github.com/fatedier/frp/pkg/config/v1"
+	"github.com/fatedier/frp/pkg/util/net/iprewrite"
 )
 
 func TestHTTPProxyHandleFragmentedConnectMethod(t *testing.T) {
@@ -223,5 +225,106 @@ func TestHTTPProxyInitialFlush(t *testing.T) {
 		hp.HTTPHandler(failingFlushWriter{rec}, httptest.NewRequest(http.MethodGet, backend.URL, nil))
 		require.Equal(t, http.StatusOK, rec.Code)
 		require.Zero(t, rec.Body.Len())
+	})
+}
+
+func TestHTTPProxyRewriteAddr(t *testing.T) {
+	toPort := 8080
+	rewriter, err := iprewrite.New([]v1.IPRewriteConfig{
+		{From: "10.1.0.0", To: "127.0.0.1"},
+		{From: "10.1.0.0/16", To: "127.0.0.2", ToPort: &toPort},
+	})
+	require.NoError(t, err)
+
+	hp := &HTTPProxy{rewriter: rewriter}
+	tests := []struct {
+		addr string
+		want string
+	}{
+		{addr: "10.1.0.0:6000", want: "127.0.0.1:6000"},
+		{addr: "10.1.2.3:6000", want: "127.0.0.2:8080"},
+		{addr: "192.168.1.1:6000", want: "192.168.1.1:6000"},
+		{addr: "example.com:6000", want: "example.com:6000"},
+		{addr: "invalid-addr", want: "invalid-addr"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.addr, func(t *testing.T) {
+			require.Equal(t, tc.want, hp.rewriteAddr(tc.addr))
+		})
+	}
+}
+
+func TestHTTPProxyRewritesConnectAndPlainHTTP(t *testing.T) {
+	require := require.New(t)
+
+	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(err)
+	defer echoLn.Close()
+	go func() {
+		for {
+			conn, err := echoLn.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				_, _ = io.Copy(conn, conn)
+			}()
+		}
+	}()
+
+	backend := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		_, _ = io.WriteString(rw, req.Host)
+	}))
+	defer backend.Close()
+
+	rewriter, err := iprewrite.New([]v1.IPRewriteConfig{{From: "10.1.0.0", To: "127.0.0.1"}})
+	require.NoError(err)
+	hp, err := NewHTTPProxyPlugin(PluginContext{IPRewriter: rewriter}, &v1.HTTPProxyPluginOptions{})
+	require.NoError(err)
+	defer hp.Close()
+
+	newConn := func() net.Conn {
+		clientConn, serverConn := net.Pipe()
+		t.Cleanup(func() { _ = clientConn.Close() })
+		go hp.Handle(context.Background(), &ConnectionInfo{Conn: serverConn})
+		require.NoError(clientConn.SetDeadline(time.Now().Add(5 * time.Second)))
+		return clientConn
+	}
+
+	t.Run("CONNECT", func(t *testing.T) {
+		conn := newConn()
+		target := "10.1.0.0:" + strconv.Itoa(echoLn.Addr().(*net.TCPAddr).Port)
+		_, err := fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target)
+		require.NoError(err)
+
+		rd := bufio.NewReader(conn)
+		status, err := rd.ReadString('\n')
+		require.NoError(err)
+		require.Equal("HTTP/1.1 200 OK\r\n", status)
+		_, err = rd.ReadString('\n')
+		require.NoError(err)
+
+		_, err = conn.Write([]byte("ping"))
+		require.NoError(err)
+		got := make([]byte, 4)
+		_, err = io.ReadFull(rd, got)
+		require.NoError(err)
+		require.Equal("ping", string(got))
+	})
+
+	t.Run("plain HTTP preserves Host header", func(t *testing.T) {
+		conn := newConn()
+		host := "10.1.0.0:" + strconv.Itoa(backend.Listener.Addr().(*net.TCPAddr).Port)
+		_, err := fmt.Fprintf(conn, "GET http://%s/ HTTP/1.1\r\nHost: %s\r\n\r\n", host, host)
+		require.NoError(err)
+
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		require.NoError(err)
+		defer resp.Body.Close()
+		require.Equal(http.StatusOK, resp.StatusCode)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(err)
+		require.Equal(host, string(body))
 	})
 }

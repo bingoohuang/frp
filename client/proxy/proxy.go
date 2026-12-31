@@ -37,6 +37,7 @@ import (
 	"github.com/fatedier/frp/pkg/transport"
 	"github.com/fatedier/frp/pkg/util/limit"
 	netpkg "github.com/fatedier/frp/pkg/util/net"
+	"github.com/fatedier/frp/pkg/util/net/iprewrite"
 	"github.com/fatedier/frp/pkg/util/xlog"
 	"github.com/fatedier/frp/pkg/vnet"
 )
@@ -140,9 +141,18 @@ func (pxy *BaseProxy) Run() error {
 		return err
 	}
 	if pxy.baseCfg.Plugin.Type != "" && pxy.proxyPlugin == nil {
+		var rewriter *iprewrite.Rewriter
+		if pxy.clientCfg != nil && len(pxy.clientCfg.IPRewrites) > 0 {
+			var err error
+			rewriter, err = iprewrite.New(pxy.clientCfg.IPRewrites)
+			if err != nil {
+				return err
+			}
+		}
 		p, err := plugin.Create(pxy.baseCfg.Plugin.Type, plugin.PluginContext{
 			Name:           pxy.baseCfg.Name,
 			VnetController: pxy.vnetController,
+			IPRewriter:     rewriter,
 		}, pxy.baseCfg.Plugin.ClientPluginOptions)
 		if err != nil {
 			return err

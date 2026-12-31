@@ -20,10 +20,13 @@ import (
 	"context"
 	"io"
 	"log"
+	"net"
+	"net/netip"
 
 	gosocks5 "github.com/armon/go-socks5"
 
 	v1 "github.com/fatedier/frp/pkg/config/v1"
+	"github.com/fatedier/frp/pkg/util/net/iprewrite"
 )
 
 func init() {
@@ -34,7 +37,27 @@ type Socks5Plugin struct {
 	Server *gosocks5.Server
 }
 
-func NewSocks5Plugin(_ PluginContext, options v1.ClientPluginOptions) (p Plugin, err error) {
+type socks5AddressRewriter struct {
+	rewriter *iprewrite.Rewriter
+}
+
+func (r *socks5AddressRewriter) Rewrite(
+	ctx context.Context,
+	req *gosocks5.Request,
+) (context.Context, *gosocks5.AddrSpec) {
+	dest := req.DestAddr
+	if dest == nil || dest.FQDN != "" {
+		return ctx, dest
+	}
+	ip, ok := netip.AddrFromSlice(dest.IP)
+	if !ok {
+		return ctx, dest
+	}
+	newIP, port := r.rewriter.Rewrite(ip, dest.Port)
+	return ctx, &gosocks5.AddrSpec{IP: net.IP(newIP.AsSlice()), Port: port}
+}
+
+func NewSocks5Plugin(pluginCtx PluginContext, options v1.ClientPluginOptions) (p Plugin, err error) {
 	opts := options.(*v1.Socks5PluginOptions)
 
 	cfg := &gosocks5.Config{
@@ -42,6 +65,9 @@ func NewSocks5Plugin(_ PluginContext, options v1.ClientPluginOptions) (p Plugin,
 	}
 	if opts.Username != "" || opts.Password != "" {
 		cfg.Credentials = gosocks5.StaticCredentials(map[string]string{opts.Username: opts.Password})
+	}
+	if pluginCtx.IPRewriter != nil {
+		cfg.Rewriter = &socks5AddressRewriter{rewriter: pluginCtx.IPRewriter}
 	}
 	sp := &Socks5Plugin{}
 	sp.Server, err = gosocks5.New(cfg)

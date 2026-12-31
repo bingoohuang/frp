@@ -151,6 +151,65 @@ var _ = ginkgo.Describe("[Feature: Client-Plugins]", ginkgo.Label("v1"), func() 
 		}).Ensure()
 	})
 
+	ginkgo.It("ipRewrites for socks5 and http_proxy", func() {
+		serverConf := consts.DefaultServerConfig
+		tcpEchoPort := f.PortByName(framework.TCPEchoServerPort)
+		httpSimplePort := f.PortByName(framework.HTTPSimpleServerPort)
+		unusedPort := f.AllocPort()
+		socks5RemotePort := f.AllocPort()
+		httpProxyRemotePort := f.AllocPort()
+
+		clientConf := consts.DefaultClientConfig + fmt.Sprintf(`
+		[[ipRewrites]]
+		from = "10.1.0.0/16"
+		to = "127.0.0.1"
+
+		[[ipRewrites]]
+		from = "10.2.0.0"
+		to = "127.0.0.1"
+		toPort = %d
+
+		[[proxies]]
+		name = "socks5"
+		type = "tcp"
+		remotePort = %d
+		[proxies.plugin]
+		type = "socks5"
+
+		[[proxies]]
+		name = "http_proxy"
+		type = "tcp"
+		remotePort = %d
+		[proxies.plugin]
+		type = "http_proxy"
+		`, tcpEchoPort, socks5RemotePort, httpProxyRemotePort)
+
+		f.RunProcesses(serverConf, []string{clientConf})
+
+		socks5Proxy := "socks5://127.0.0.1:" + strconv.Itoa(socks5RemotePort)
+		httpProxy := "http://127.0.0.1:" + strconv.Itoa(httpProxyRemotePort)
+
+		// socks5：CIDR 规则改写目标 IP 并保持原端口。
+		framework.NewRequestExpect(f).PortName(framework.TCPEchoServerPort).RequestModify(func(r *request.Request) {
+			r.Addr("10.1.2.3").Proxy(socks5Proxy)
+		}).Ensure()
+
+		// socks5：精确 IP 规则同时改写目标 IP 和端口。
+		framework.NewRequestExpect(f).RequestModify(func(r *request.Request) {
+			r.TCP().Addr("10.2.0.0").Port(unusedPort).Proxy(socks5Proxy)
+		}).Ensure()
+
+		// http_proxy CONNECT：CIDR 规则改写目标 IP 并保持原端口。
+		framework.NewRequestExpect(f).PortName(framework.TCPEchoServerPort).RequestModify(func(r *request.Request) {
+			r.TCP().Addr("10.1.2.3").Proxy(httpProxy)
+		}).Ensure()
+
+		// http_proxy 普通 HTTP：改写拨号目标并保持 Host 头。
+		framework.NewRequestExpect(f).Port(httpSimplePort).RequestModify(func(r *request.Request) {
+			r.HTTP().Addr("10.1.2.3").Proxy(httpProxy)
+		}).Ensure()
+	})
+
 	ginkgo.It("static_file", func() {
 		vhostPort := f.AllocPort()
 		serverConf := consts.DefaultServerConfig + fmt.Sprintf(`

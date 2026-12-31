@@ -277,6 +277,94 @@ type = "virtual_net"
 	}
 }
 
+func TestServiceConfigManagerReloadRejectsIPRewritesChange(t *testing.T) {
+	tests := []struct {
+		name           string
+		startupRules   []v1.IPRewriteConfig
+		nextConfig     string
+		wantInvalidArg bool
+	}{
+		{
+			name: "adding rules requires restart",
+			nextConfig: `serverAddr = "0.0.0.0"
+
+[[ipRewrites]]
+from = "10.1.0.0/16"
+to = "127.0.0.1"
+`,
+			wantInvalidArg: true,
+		},
+		{
+			name: "changing rules requires restart",
+			startupRules: []v1.IPRewriteConfig{
+				{From: "10.1.0.0/16", To: "127.0.0.1"},
+			},
+			nextConfig: `serverAddr = "0.0.0.0"
+
+[[ipRewrites]]
+from = "10.1.0.0/16"
+to = "127.0.0.2"
+`,
+			wantInvalidArg: true,
+		},
+		{
+			name: "unchanged rules allow reload",
+			startupRules: []v1.IPRewriteConfig{
+				{From: "10.1.0.0/16", To: "127.0.0.1"},
+			},
+			nextConfig: `serverAddr = "0.0.0.0"
+
+[[ipRewrites]]
+from = "10.1.0.0/16"
+to = "127.0.0.1"
+`,
+		},
+		{
+			name:       "other common config changes allow reload",
+			nextConfig: `serverAddr = "127.0.0.1"`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			current := &v1.ClientCommonConfig{IPRewrites: tc.startupRules}
+			if err := current.Complete(); err != nil {
+				t.Fatalf("complete current config: %v", err)
+			}
+
+			configFile := filepath.Join(t.TempDir(), "frpc.toml")
+			if err := os.WriteFile(configFile, []byte(tc.nextConfig), 0o600); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+
+			configSource := source.NewConfigSource()
+			aggregator := source.NewAggregator(configSource)
+			svr := &Service{
+				common:         current,
+				reloadCommon:   current,
+				configFilePath: configFile,
+				unsafeFeatures: security.NewUnsafeFeatures(nil),
+				aggregator:     aggregator,
+				configSource:   configSource,
+			}
+
+			err := (&serviceConfigManager{svr: svr}).ReloadFromFile(false)
+			if tc.wantInvalidArg {
+				if !errors.Is(err, configmgmt.ErrInvalidArgument) || !strings.Contains(err.Error(), "restart frpc") {
+					t.Fatalf("expected restart-required invalid argument error, got: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("reload config: %v", err)
+			}
+			if svr.common != current {
+				t.Fatal("reload should not replace startup common config")
+			}
+		})
+	}
+}
+
 func TestServiceConfigManagerCreateStoreProxyConflict(t *testing.T) {
 	storeSource, err := source.NewStoreSource(source.StoreSourceConfig{
 		Path: filepath.Join(t.TempDir(), "store.json"),

@@ -24,6 +24,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +33,7 @@ import (
 	libnet "github.com/fatedier/golib/net"
 
 	v1 "github.com/fatedier/frp/pkg/config/v1"
+	"github.com/fatedier/frp/pkg/util/net/iprewrite"
 	"github.com/fatedier/frp/pkg/util/util"
 )
 
@@ -39,8 +42,10 @@ func init() {
 }
 
 type HTTPProxy struct {
-	opts   *v1.HTTPProxyPluginOptions
-	dialer net.Dialer
+	opts      *v1.HTTPProxyPluginOptions
+	dialer    net.Dialer
+	rewriter  *iprewrite.Rewriter
+	transport http.RoundTripper
 
 	l *Listener
 	s *http.Server
@@ -48,14 +53,23 @@ type HTTPProxy struct {
 
 const httpProxyReadHeaderTimeout = 60 * time.Second
 
-func NewHTTPProxyPlugin(_ PluginContext, options v1.ClientPluginOptions) (Plugin, error) {
+func NewHTTPProxyPlugin(pluginCtx PluginContext, options v1.ClientPluginOptions) (Plugin, error) {
 	opts := options.(*v1.HTTPProxyPluginOptions)
 	listener := NewProxyListener()
 
 	hp := &HTTPProxy{
-		l:      listener,
-		opts:   opts,
-		dialer: net.Dialer{Timeout: 30 * time.Second},
+		l:         listener,
+		opts:      opts,
+		dialer:    net.Dialer{Timeout: 30 * time.Second},
+		rewriter:  pluginCtx.IPRewriter,
+		transport: http.DefaultTransport,
+	}
+	if hp.rewriter != nil {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return hp.dialer.DialContext(ctx, network, hp.rewriteAddr(addr))
+		}
+		hp.transport = transport
 	}
 
 	hp.s = &http.Server{
@@ -123,7 +137,11 @@ func (hp *HTTPProxy) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 func (hp *HTTPProxy) HTTPHandler(rw http.ResponseWriter, req *http.Request) {
 	removeProxyHeaders(req)
 
-	resp, err := http.DefaultTransport.RoundTrip(req)
+	transport := hp.transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	resp, err := transport.RoundTrip(req)
 	if err != nil {
 		http.Error(rw, err.Error(), http.StatusInternalServerError)
 		return
@@ -188,7 +206,7 @@ func (hp *HTTPProxy) handleConnectReq(req *http.Request, rwc io.ReadWriteCloser)
 		return
 	}
 
-	remote, err := hp.dialer.DialContext(req.Context(), "tcp", req.URL.Host)
+	remote, err := hp.dialer.DialContext(req.Context(), "tcp", hp.rewriteAddr(req.URL.Host))
 	if err != nil {
 		res := &http.Response{
 			StatusCode: 400,
@@ -202,6 +220,26 @@ func (hp *HTTPProxy) handleConnectReq(req *http.Request, rwc io.ReadWriteCloser)
 	_, _ = rwc.Write([]byte("HTTP/1.1 200 OK\r\n\r\n"))
 
 	libio.Join(remote, rwc)
+}
+
+func (hp *HTTPProxy) rewriteAddr(addr string) string {
+	if hp.rewriter == nil {
+		return addr
+	}
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return addr
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		return addr
+	}
+	newIP, newPort := hp.rewriter.Rewrite(ip, port)
+	return net.JoinHostPort(newIP.String(), strconv.Itoa(newPort))
 }
 
 type flushWriter struct {

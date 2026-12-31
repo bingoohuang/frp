@@ -81,6 +81,49 @@ func TestValidateClientFeatureGates(t *testing.T) {
 	}
 }
 
+func TestValidateClientIPRewrites(t *testing.T) {
+	port := 8080
+	tests := []struct {
+		name    string
+		rules   []v1.IPRewriteConfig
+		wantErr string
+	}{
+		{
+			name:  "empty rules",
+			rules: nil,
+		},
+		{
+			name: "exact IP and CIDR",
+			rules: []v1.IPRewriteConfig{
+				{From: "10.1.0.0", To: "127.0.0.1"},
+				{From: "10.1.0.0/16", To: "127.0.0.1", ToPort: &port},
+			},
+		},
+		{
+			name:    "invalid from",
+			rules:   []v1.IPRewriteConfig{{From: "bad", To: "127.0.0.1"}},
+			wantErr: "ipRewrites[0]",
+		},
+		{
+			name:    "IP family mismatch",
+			rules:   []v1.IPRewriteConfig{{From: "10.0.0.0/8", To: "::1"}},
+			wantErr: "same IP family",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &v1.ClientCommonConfig{IPRewrites: tc.rules}
+			require.NoError(t, cfg.Complete())
+			_, err := NewConfigValidator(security.NewUnsafeFeatures(nil)).ValidateClientCommonConfig(cfg)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
 func TestGetClientConfigRequirements(t *testing.T) {
 	virtualNetProxy := &v1.STCPProxyConfig{
 		ProxyBaseConfig: v1.ProxyBaseConfig{

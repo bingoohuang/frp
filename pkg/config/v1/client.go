@@ -81,6 +81,20 @@ type ClientCommonConfig struct {
 
 	// Store config enables the built-in store source (not configurable via sources list).
 	Store StoreConfig `json:"store,omitempty"`
+
+	// IPRewrites 用于改写动态目标客户端插件（socks5 和 http_proxy）的目标 IP/端口。
+	// 仅在启动时生效。
+	IPRewrites []IPRewriteConfig `json:"ipRewrites,omitempty"`
+}
+
+// IPRewriteConfig 描述一条目标 IP 改写规则。
+type IPRewriteConfig struct {
+	// From 为精确 IP 地址或 CIDR 网段。
+	From string `json:"from,omitempty"`
+	// To 为改写后的 IP 地址，必须与 From 的地址族一致。
+	To string `json:"to,omitempty"`
+	// ToPort 可选，用于改写目标端口（1..65535）；为 nil 时保持原端口。
+	ToPort *int `json:"toPort,omitempty"`
 }
 
 func (c *ClientCommonConfig) Complete() error {

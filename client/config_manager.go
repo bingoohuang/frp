@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"time"
 
 	"github.com/fatedier/frp/client/configmgmt"
@@ -43,6 +44,16 @@ func (m *serviceConfigManager) ReloadFromFile(strict bool) error {
 
 	if _, err := validation.ValidateAllClientConfig(result.Common, proxyCfgsForValidation, visitorCfgsForValidation, m.svr.unsafeFeatures); err != nil {
 		return fmt.Errorf("%w: %v", configmgmt.ErrInvalidArgument, err)
+	}
+
+	// 动态目标插件在启动时根据 common 配置编译 ipRewrites，热重载不会重建插件；
+	// 因此拒绝规则变更，避免重载看似成功却仍使用旧规则。
+	var activeIPRewrites []v1.IPRewriteConfig
+	if m.svr.common != nil {
+		activeIPRewrites = m.svr.common.IPRewrites
+	}
+	if !reflect.DeepEqual(result.Common.IPRewrites, activeIPRewrites) {
+		return fmt.Errorf("%w: ipRewrites changed; restart frpc to apply", configmgmt.ErrInvalidArgument)
 	}
 
 	var reloadPlugins func()

@@ -25,6 +25,7 @@ import (
 	v1 "github.com/fatedier/frp/pkg/config/v1"
 	"github.com/fatedier/frp/pkg/policy/featuregate"
 	"github.com/fatedier/frp/pkg/policy/security"
+	"github.com/fatedier/frp/pkg/util/net/iprewrite"
 )
 
 func (v *ConfigValidator) ValidateClientCommonConfig(c *v1.ClientCommonConfig) (Warning, error) {
@@ -41,6 +42,7 @@ func (v *ConfigValidator) ValidateClientCommonConfig(c *v1.ClientCommonConfig) (
 		func() (Warning, error) { return nil, validateMetricsServerConfig(&c.MetricsServer, &c.WebServer) },
 		func() (Warning, error) { return validateTransportConfig(&c.Transport) },
 		func() (Warning, error) { return validateIncludeFiles(c.IncludeConfigFiles) },
+		func() (Warning, error) { return nil, validateIPRewrites(c.IPRewrites) },
 	}
 
 	for _, validator := range validators {
@@ -192,6 +194,14 @@ func validateIncludeFiles(files []string) (Warning, error) {
 		}
 	}
 	return nil, errs
+}
+
+func validateIPRewrites(configs []v1.IPRewriteConfig) error {
+	if len(configs) == 0 {
+		return nil
+	}
+	_, err := iprewrite.New(configs)
+	return err
 }
 
 func ValidateAllClientConfig(

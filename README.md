@@ -1298,6 +1298,27 @@ httpPassword = "abc"
 
 `httpUser` and `httpPassword` are configuration parameters used in `http_proxy` plugin.
 
+#### 为 `socks5` 和 `http_proxy` 改写目标 IP
+
+全局 `[[ipRewrites]]` 规则会在 `socks5` 和 `http_proxy` 插件拨号本地目标之前改写目标 IP/端口。仅改写 IP 字面量形式的目标；域名请求保持原样，HTTP `Host` 头与 TLS SNI 也保持原值。
+
+```toml
+# frpc.toml
+
+[[ipRewrites]]
+from = "10.1.0.0"
+to = "127.0.0.1"
+
+[[ipRewrites]]
+from = "10.1.0.0/16"
+to = "127.0.0.1"
+toPort = 8080
+```
+
+`from` 支持精确 IP 或 CIDR 网段；`to` 必须与 `from` 的地址族一致。`toPort` 可选（1..65535），未配置时保持原端口。规则按声明顺序匹配，首次命中生效。
+
+`ipRewrites` 仅在启动时生效：修改规则需重启 frpc，包含规则变更的热重载会被拒绝。详见[客户端目标 IP 改写设计](/doc/client_ip_rewrite.md)。
+
 ### Server Manage Plugins
 
 Read the [document](/doc/server_plugin.md).

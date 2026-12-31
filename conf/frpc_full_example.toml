@@ -11,6 +11,18 @@ user = "your_name"
 serverAddr = "0.0.0.0"
 serverPort = 7000
 
+# 全局目标 IP/端口改写规则，仅作用于 socks5 和 http_proxy 客户端插件。
+# 仅改写 IP 字面量目标；规则按顺序匹配，首次命中生效。
+# toPort 可选；未配置时保持原目标端口。
+# 这些规则仅在启动时生效；修改后需重启 frpc。
+# [[ipRewrites]]
+# from = "10.1.0.0"
+# to = "127.0.0.1"
+# [[ipRewrites]]
+# from = "10.1.0.0/16"
+# to = "127.0.0.1"
+# toPort = 8080
+
 # STUN server to help penetrate NAT hole.
 # natHoleStunServer = "stun.easyvoip.com:3478"
 

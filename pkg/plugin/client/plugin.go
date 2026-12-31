@@ -23,12 +23,14 @@ import (
 	pp "github.com/pires/go-proxyproto"
 
 	v1 "github.com/fatedier/frp/pkg/config/v1"
+	"github.com/fatedier/frp/pkg/util/net/iprewrite"
 	"github.com/fatedier/frp/pkg/vnet"
 )
 
 type PluginContext struct {
 	Name           string
 	VnetController *vnet.Controller
+	IPRewriter     *iprewrite.Rewriter
 }
 
 // Creators is used for create plugins to handle connections.
