@@ -1,17 +1,40 @@
 export PATH := $(PATH):`go env GOPATH`/bin
 export GO111MODULE=on
-LDFLAGS := -s -w
+
+VER_PKG := github.com/bingoohuang/ngg/ver
+appVersion ?= 1.0.0
+goVersion := $(shell go version | sed 's/go version //; s/ /_/')
+# e.g. 2026-12-31T10:37:01+0800
+buildTime := $(shell date +%FT%T%z)
+repoUrl := $(shell git remote -v | head -1 | awk '{print $$2}')
+repoPath := $(shell url='$(repoUrl)'; if [ -n "$$url" ]; then echo "$$url" | sed -E 's%^(git@[^:]+|https?://[^/]+)(.*\.git)$$%\2%'; else echo Unset; fi)
+gitCommit := $(shell [ -f git.commit ] && cat git.commit || git log -1 --format=format:'%h_%aI_%an_%s')
+gitBranch := $(shell [ -f git.branch ] && cat git.branch || git branch --show-current)
+gitInfo := $(subst ',,$(subst ",,$(gitBranch)_$(gitCommit)))
+buildHost := $(shell hostname)
+buildIP := $(shell (hostname -I 2>/dev/null || ifconfig -a | grep inet | grep -v inet6 | grep -v 127.0.0.1 | awk '{print $$2}') | head -1)
+buildCI := $(if $(BUILD_TAG),$(BUILD_TAG),Unknown)
+
+LDFLAGS := -s -w \
+	-X '$(VER_PKG).AppVersion=$(appVersion)' \
+	-X '$(VER_PKG).BuildTime=$(buildTime)' \
+	-X '$(VER_PKG).GoVersion=$(goVersion)' \
+	-X '$(VER_PKG).GitCommit=$(gitInfo)' \
+	-X '$(VER_PKG).BuildHost=$(buildHost)' \
+	-X '$(VER_PKG).BuildIP=$(buildIP)' \
+	-X '$(VER_PKG).BuildCI=$(buildCI)' \
+	-X '$(VER_PKG).RepoPath=$(repoPath)'
 # Preserve an explicit environment override for the benchmark runner's own tag detection.
 bench bench-e2e-quick bench-e2e: NOWEB_TAG := $(NOWEB_TAG)
 NOWEB_TAG = $(shell [ ! -d web/frps/dist ] || [ ! -d web/frpc/dist ] && echo ',noweb')
 FRP_COMPAT_BASELINE_COUNT ?= 8
 FRP_COMPAT_FLOOR_VERSION ?= 0.61.0
 
-.PHONY: web web-ci frps-web frpc-web frps frpc bench bench-compare bench-e2e-quick bench-e2e e2e-compatibility-smoke e2e-compatibility e2e-compatibility-floor
+.PHONY: web web-ci frps-web frpc-web frps frpc fost bench bench-compare bench-e2e-quick bench-e2e e2e-compatibility-smoke e2e-compatibility e2e-compatibility-floor
 
 all: env fmt web build
 
-build: frps frpc
+build: frps frpc fost
 
 env:
 	@go version
@@ -44,6 +67,9 @@ frps:
 
 frpc:
 	env CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -tags "frpc$(NOWEB_TAG)" -o bin/frpc ./cmd/frpc
+
+fost:
+	env CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -tags "frpc$(NOWEB_TAG)" -o bin/fost ./cmd/fost
 
 test: gotest
 
@@ -104,6 +130,7 @@ alltest: vet gotest e2e
 clean:
 	rm -f ./bin/frpc
 	rm -f ./bin/frps
+	rm -f ./bin/fost
 	rm -rf ./lastversion
 	rm -rf ./.cache
 	rm -rf ./.compat

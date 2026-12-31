@@ -3,7 +3,7 @@
 ## Development Commands
 
 ### Build
-- `make build` - Build both frps and frpc binaries
+- `make build` - Build frps, frpc and fost binaries
 - `make frps` - Build server binary only
 - `make frpc` - Build client binary only
 - `make all` - Build everything with formatting
