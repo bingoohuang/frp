@@ -47,7 +47,7 @@ name=$(basename "$out")
 
 if [ "${NOWEB_TAG+x}" != x ]; then
     NOWEB_TAG=
-    if [ ! -d web/frps/dist ] || [ ! -d web/frpc/dist ]; then
+    if [ ! -d web/frps/dist ] || [ ! -d web/frpc/dist ] || [ ! -d web/fost/dist ]; then
         NOWEB_TAG=noweb
     fi
 fi

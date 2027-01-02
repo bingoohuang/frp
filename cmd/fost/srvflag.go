@@ -9,7 +9,10 @@ import (
 	"strings"
 )
 
-const srvEnvKey = "SRV"
+const (
+	srvEnvKey         = "SRV"
+	serviceModeEnvKey = "FOST_SERVICE_MODE"
+)
 
 var srvCanonical = map[string]string{
 	"install":   "install",

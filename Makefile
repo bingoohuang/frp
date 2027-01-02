@@ -26,11 +26,11 @@ LDFLAGS := -s -w \
 	-X '$(VER_PKG).RepoPath=$(repoPath)'
 # Preserve an explicit environment override for the benchmark runner's own tag detection.
 bench bench-e2e-quick bench-e2e: NOWEB_TAG := $(NOWEB_TAG)
-NOWEB_TAG = $(shell [ ! -d web/frps/dist ] || [ ! -d web/frpc/dist ] && echo ',noweb')
+NOWEB_TAG = $(shell [ ! -d web/frps/dist ] || [ ! -d web/frpc/dist ] || [ ! -d web/fost/dist ] && echo ',noweb')
 FRP_COMPAT_BASELINE_COUNT ?= 8
 FRP_COMPAT_FLOOR_VERSION ?= 0.61.0
 
-.PHONY: web web-ci frps-web frpc-web frps frpc fost bench bench-compare bench-e2e-quick bench-e2e e2e-compatibility-smoke e2e-compatibility e2e-compatibility-floor
+.PHONY: web web-ci frps-web frpc-web fost-web frps frpc fost bench bench-compare bench-e2e-quick bench-e2e e2e-compatibility-smoke e2e-compatibility e2e-compatibility-floor
 
 all: env fmt web build
 
@@ -39,16 +39,19 @@ build: frps frpc fost
 env:
 	@go version
 
-web: frps-web frpc-web
+web: frps-web frpc-web fost-web
 
 web-ci:
-	cd web && npm ci && npm run lint:check --workspace frps && npm run lint:check --workspace frpc && npm run test:unit && npm run build --workspace frps && npm run build --workspace frpc
+	cd web && npm ci && npm run lint:check --workspace frps && npm run lint:check --workspace frpc && npm run lint:check --workspace fost && npm run test:unit && npm run build --workspace frps && npm run build --workspace frpc && npm run build --workspace fost
 
 frps-web:
 	$(MAKE) -C web/frps build
 
 frpc-web:
 	$(MAKE) -C web/frpc build
+
+fost-web:
+	$(MAKE) -C web/fost build
 
 fmt:
 	go fmt ./...

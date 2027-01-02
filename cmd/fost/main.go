@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/url"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/bingoohuang/ngg/service/autoload"
+	goliblog "github.com/fatedier/golib/log"
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
 	"github.com/shirou/gopsutil/v4/host"
@@ -25,7 +27,9 @@ import (
 
 	"github.com/fatedier/frp/cmd/frpc/sub"
 	"github.com/fatedier/frp/pkg/policy/security"
+	frplog "github.com/fatedier/frp/pkg/util/log"
 	"github.com/fatedier/frp/pkg/util/net/iprewrite"
+	_ "github.com/fatedier/frp/web/fost"
 )
 
 type StringList []string
@@ -43,18 +47,24 @@ var (
 	proxies    StringList
 	localProxy string // -L socks5://Guest:Guest123@:62780 或 @:0
 	srv        string // -srv install/uninstall/daemon；合法值由 bootstrapServiceFlag 处理
+	webPort    int    // -webPort 指定 Web UI 端口，0 表示自动分配
 	ipRewrites ipRewriteList
 )
 
 func main() {
 	// Windows 服务回调需要等待 Go 包初始化完成，因此必须从 main 启动 daemon。
 	bootstrapServiceFlag()
+	if os.Getenv(srvEnvKey) == "daemon" {
+		// autoload 启动工作进程时会剥离 SRV，保留内部标记供 UI 识别服务模式。
+		_ = os.Setenv(serviceModeEnvKey, "daemon")
+	}
 	autoload.Run()
 
 	flag.StringVar(&server, "S", "", "server 配置示例: tcp://xxx.cloud-ip.cc:10070/token=token_123")
 	flag.Var(&proxies, "P", "proxy 配置示例: tcp://auto_uuid/portmap=32780:18406 或 portmap=0:0")
 	flag.StringVar(&localProxy, "L", "", "本地 socks5，如 socks5://Guest:Guest123@:62780；端口 0 表示随机可用端口")
 	flag.StringVar(&srv, "srv", "", "系统服务控制: install (i), uninstall (u), daemon (d); 安装/卸载需 sudo; 亦可用环境变量 SRV")
+	flag.IntVar(&webPort, "webPort", 0, "Web UI 与 frpc admin 端口，0 表示自动分配回环端口")
 	ipRewriteUsage := "目标 IP 改写规则(可重复): from=<ip|cidr>,to=<ip>[,toPort=<port>] 或 from:to[:toPort]"
 	flag.Var(&ipRewrites, "ipRewrite", ipRewriteUsage+" (-ipRewrites 别名)")
 	flag.Var(&ipRewrites, "ipRewrites", ipRewriteUsage)
@@ -69,6 +79,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to parse -L: %v", err)
 	}
+	uiLogs := newLogBuffer(collectSecrets(server, plugin))
+	log.SetOutput(io.MultiWriter(os.Stderr, uiLogs))
 	if *check {
 		u, err := url.Parse(server)
 		if err != nil {
@@ -111,6 +123,16 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to create config file: %v", err)
 	}
+	uiLogs.addSecret(cfg.AdminPass)
+	serviceMode := "foreground"
+	if os.Getenv(serviceModeEnvKey) == "daemon" || os.Getenv(srvEnvKey) == "daemon" {
+		serviceMode = "service"
+	}
+	ui := newUIState(server, cfg, plugin, "", serviceMode, uiLogs)
+	if cfg.AdminPort > 0 {
+		fmt.Fprintf(os.Stderr, "fost web UI: http://127.0.0.1:%d/static/ (user: %s, password: %s)\n",
+			cfg.AdminPort, cfg.AdminUser, cfg.AdminPass)
+	}
 	log.Printf("created config file: %s", cfg.Path)
 	for _, p := range cfg.Proxies {
 		if p.RemotePort == 0 {
@@ -120,12 +142,17 @@ func main() {
 		}
 	}
 
+	// Capture frpc's own logger in the UI log buffer as well.
+	// writeTempConfig disables colored console output so frpc's InitLogger
+	// keeps this writer instead of replacing it with a stdout ConsoleWriter.
+	frplog.SetLogger(frplog.InfoLevel, goliblog.WithOutput(io.MultiWriter(os.Stdout, uiLogs)))
+
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 
 	go func() {
 		unsafeFeatures := security.NewUnsafeFeatures(nil)
-		if err := sub.RunClient(cfg.Path, unsafeFeatures); err != nil {
+		if err := sub.RunClientWithExtraRoutes(cfg.Path, unsafeFeatures, ui.routes()); err != nil {
 			log.Fatalf("failed to run frpc: %v", err)
 		}
 	}()
@@ -298,7 +325,7 @@ func writeTempConfig(server string, proxies []string, plugin *localProxyConfig) 
 		return nil, fmt.Errorf("invalid server format, expected: tcp://host:port/token=xxx")
 	}
 
-	specs, needAdmin, err := parseProxySpecs(proxies, plugin)
+	specs, err := parseProxySpecs(proxies, plugin)
 	if err != nil {
 		return nil, err
 	}
@@ -313,20 +340,23 @@ func writeTempConfig(server string, proxies []string, plugin *localProxyConfig) 
 	tomlContent.WriteString("\n")
 
 	out := &frpConfig{Proxies: specs}
-	if needAdmin {
-		adminPort, err := allocateLocalPort()
+	// Web UI 常驻启用：既提供 fost 客户端面板，也用于查询 frps 分配的随机远端端口。
+	adminPort := webPort
+	if adminPort == 0 {
+		var err error
+		adminPort, err = allocateLocalPort()
 		if err != nil {
 			return nil, fmt.Errorf("allocate frpc admin port: %w", err)
 		}
-		out.AdminPort = adminPort
-		out.AdminUser = "fost"
-		out.AdminPass = randomToken()
-		fmt.Fprintf(&tomlContent, "webServer.addr=%q\n", "127.0.0.1")
-		fmt.Fprintf(&tomlContent, "webServer.port=%d\n", adminPort)
-		fmt.Fprintf(&tomlContent, "webServer.user=%q\n", out.AdminUser)
-		fmt.Fprintf(&tomlContent, "webServer.password=%q\n", out.AdminPass)
-		tomlContent.WriteString("\n")
 	}
+	out.AdminPort = adminPort
+	out.AdminUser = "fost"
+	out.AdminPass = randomToken()
+	fmt.Fprintf(&tomlContent, "webServer.addr=%q\n", "127.0.0.1")
+	fmt.Fprintf(&tomlContent, "webServer.port=%d\n", adminPort)
+	fmt.Fprintf(&tomlContent, "webServer.user=%q\n", out.AdminUser)
+	fmt.Fprintf(&tomlContent, "webServer.password=%q\n", out.AdminPass)
+	tomlContent.WriteString("log.disablePrintColor=true\n\n")
 
 	// [[ipRewrites]] 必须位于 [[proxies]] 之前，否则会被解析为代理下的子表。
 	for _, r := range ipRewrites {
@@ -372,9 +402,8 @@ func writeTempConfig(server string, proxies []string, plugin *localProxyConfig) 
 	return out, nil
 }
 
-func parseProxySpecs(proxies []string, plugin *localProxyConfig) ([]proxySpec, bool, error) {
+func parseProxySpecs(proxies []string, plugin *localProxyConfig) ([]proxySpec, error) {
 	var specs []proxySpec
-	needAdmin := false
 	listenPort := 0
 	if plugin != nil {
 		listenPort = plugin.Port
@@ -432,10 +461,6 @@ func parseProxySpecs(proxies []string, plugin *localProxyConfig) ([]proxySpec, b
 			name = autoProxyName(localPort)
 		}
 
-		if remotePort == 0 {
-			needAdmin = true
-		}
-
 		specs = append(specs, proxySpec{
 			Name:       name,
 			Type:       u.Scheme,
@@ -443,7 +468,7 @@ func parseProxySpecs(proxies []string, plugin *localProxyConfig) ([]proxySpec, b
 			RemotePort: remotePort,
 		})
 	}
-	return specs, needAdmin, nil
+	return specs, nil
 }
 
 func urlParam(u *url.URL, key string) string {
@@ -465,6 +490,19 @@ func allocateLocalPort() (int, error) {
 	}
 	defer ln.Close()
 	return ln.Addr().(*net.TCPAddr).Port, nil
+}
+
+func collectSecrets(server string, plugin *localProxyConfig) []string {
+	secrets := []string{}
+	if u, err := url.Parse(server); err == nil {
+		if token := urlParam(u, "token"); token != "" {
+			secrets = append(secrets, token)
+		}
+	}
+	if plugin != nil && plugin.Password != "" {
+		secrets = append(secrets, plugin.Password)
+	}
+	return secrets
 }
 
 func randomToken() string {

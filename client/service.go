@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/fatedier/golib/crypto"
+	"github.com/gorilla/mux"
 	"github.com/samber/lo"
 
 	"github.com/fatedier/frp/client/proxy"
@@ -97,6 +98,10 @@ type ServiceOptions struct {
 	//
 	// If it is not set, the default frpc implementation will be used.
 	HandleWorkConnCb func(*v1.ProxyBaseConfig, net.Conn, *msg.StartWorkConn) bool
+
+	// ExtraRouteRegister, if set, registers additional routes on the authenticated
+	// webServer subrouter before the default frpc routes.
+	ExtraRouteRegister func(subRouter *mux.Router, helper *httppkg.RouterRegisterHelper, svr *Service)
 }
 
 // setServiceOptionsDefault sets the default values for ServiceOptions.
@@ -167,8 +172,9 @@ type Service struct {
 	lifecycleMu sync.Mutex
 	closed      bool
 
-	connectorCreator func(context.Context, *v1.ClientCommonConfig) Connector
-	handleWorkConnCb func(*v1.ProxyBaseConfig, net.Conn, *msg.StartWorkConn) bool
+	connectorCreator   func(context.Context, *v1.ClientCommonConfig) Connector
+	handleWorkConnCb   func(*v1.ProxyBaseConfig, net.Conn, *msg.StartWorkConn) bool
+	extraRouteRegister func(subRouter *mux.Router, helper *httppkg.RouterRegisterHelper, svr *Service)
 }
 
 func NewService(options ServiceOptions) (*Service, error) {
@@ -227,23 +233,24 @@ func NewService(options ServiceOptions) (*Service, error) {
 	}
 
 	s := &Service{
-		ctx:              context.Background(),
-		auth:             authRuntime,
-		encBlock:         encBlock,
-		webServer:        webServer,
-		metricsServer:    metricsServer,
-		common:           options.Common,
-		reloadCommon:     options.Common,
-		configFilePath:   options.ConfigFilePath,
-		unsafeFeatures:   options.UnsafeFeatures,
-		proxyCfgs:        proxyCfgs,
-		visitorCfgs:      visitorCfgs,
-		clientSpec:       options.ClientSpec,
-		aggregator:       options.ConfigSourceAggregator,
-		configSource:     configSource,
-		storeSource:      storeSource,
-		connectorCreator: options.ConnectorCreator,
-		handleWorkConnCb: options.HandleWorkConnCb,
+		ctx:                context.Background(),
+		auth:               authRuntime,
+		encBlock:           encBlock,
+		webServer:          webServer,
+		metricsServer:      metricsServer,
+		common:             options.Common,
+		reloadCommon:       options.Common,
+		configFilePath:     options.ConfigFilePath,
+		unsafeFeatures:     options.UnsafeFeatures,
+		proxyCfgs:          proxyCfgs,
+		visitorCfgs:        visitorCfgs,
+		clientSpec:         options.ClientSpec,
+		aggregator:         options.ConfigSourceAggregator,
+		configSource:       configSource,
+		storeSource:        storeSource,
+		connectorCreator:   options.ConnectorCreator,
+		handleWorkConnCb:   options.HandleWorkConnCb,
+		extraRouteRegister: options.ExtraRouteRegister,
 	}
 
 	if webServer != nil {
@@ -604,6 +611,18 @@ func (svr *Service) getVisitorCfg(name string) (v1.VisitorConfigurer, bool) {
 		return nil, false
 	}
 	return ctl.vm.GetVisitorCfg(name)
+}
+
+// IsConnected reports whether the client currently has an active control connection.
+func (svr *Service) IsConnected() bool {
+	svr.ctlMu.RLock()
+	defer svr.ctlMu.RUnlock()
+	return svr.ctl != nil
+}
+
+// GetAllProxyStatus returns the working status of all proxies.
+func (svr *Service) GetAllProxyStatus() []*proxy.WorkingStatus {
+	return svr.getAllProxyStatus()
 }
 
 func (svr *Service) StatusExporter() StatusExporter {

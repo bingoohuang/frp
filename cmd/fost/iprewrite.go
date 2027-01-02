@@ -126,6 +126,9 @@ func validRewriteFrom(s string) bool {
 	return err == nil && addr.Zone() == ""
 }
 
+// rewrittenAddrKey carries the rewritten target address through the SOCKS5 request context.
+type rewrittenAddrKey struct{}
+
 // socks5AddressRewriter 将 frp 的 ipRewrites 规则接入本地 SOCKS5 监听。
 type socks5AddressRewriter struct {
 	rewriter *iprewrite.Rewriter
@@ -144,7 +147,8 @@ func (r *socks5AddressRewriter) Rewrite(
 		return ctx, dest
 	}
 	newIP, port := r.rewriter.Rewrite(ip, dest.Port)
-	return ctx, &gosocks5.AddrSpec{IP: net.IP(newIP.AsSlice()), Port: port}
+	rewritten := &gosocks5.AddrSpec{IP: net.IP(newIP.AsSlice()), Port: port}
+	return context.WithValue(ctx, rewrittenAddrKey{}, rewritten.Address()), rewritten
 }
 
 var _ flag.Value = (*ipRewriteList)(nil)

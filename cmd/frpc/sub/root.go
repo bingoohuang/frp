@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gorilla/mux"
 	"github.com/spf13/cobra"
 
 	"github.com/fatedier/frp/client"
@@ -34,6 +35,7 @@ import (
 	v1 "github.com/fatedier/frp/pkg/config/v1"
 	"github.com/fatedier/frp/pkg/config/v1/validation"
 	"github.com/fatedier/frp/pkg/policy/security"
+	httppkg "github.com/fatedier/frp/pkg/util/http"
 	"github.com/fatedier/frp/pkg/util/log"
 	"github.com/fatedier/frp/pkg/util/version"
 )
@@ -121,6 +123,16 @@ func handleTermSignal(svr *client.Service) {
 
 // RunClient loads the client config from cfgFilePath and starts the frpc service.
 func RunClient(cfgFilePath string, unsafeFeatures *security.UnsafeFeatures) error {
+	return RunClientWithExtraRoutes(cfgFilePath, unsafeFeatures, nil)
+}
+
+// RunClientWithExtraRoutes runs frpc and allows embedders to register additional
+// authenticated routes on the client webServer before the default frpc routes.
+func RunClientWithExtraRoutes(
+	cfgFilePath string,
+	unsafeFeatures *security.UnsafeFeatures,
+	extraRouteRegister func(subRouter *mux.Router, helper *httppkg.RouterRegisterHelper, svr *client.Service),
+) error {
 	// Load configuration
 	result, err := config.LoadClientConfigResult(cfgFilePath, strictConfigMode)
 	if err != nil {
@@ -131,11 +143,16 @@ func RunClient(cfgFilePath string, unsafeFeatures *security.UnsafeFeatures) erro
 			"please use yaml/json/toml format instead!\n")
 	}
 
-	return runClientWithAggregator(result, unsafeFeatures, cfgFilePath)
+	return runClientWithAggregator(result, unsafeFeatures, cfgFilePath, extraRouteRegister)
 }
 
 // runClientWithAggregator runs the client using the internal source aggregator.
-func runClientWithAggregator(result *config.ClientConfigLoadResult, unsafeFeatures *security.UnsafeFeatures, cfgFilePath string) error {
+func runClientWithAggregator(
+	result *config.ClientConfigLoadResult,
+	unsafeFeatures *security.UnsafeFeatures,
+	cfgFilePath string,
+	extraRouteRegister func(subRouter *mux.Router, helper *httppkg.RouterRegisterHelper, svr *client.Service),
+) error {
 	configSource := source.NewConfigSource()
 	if err := configSource.ReplaceAll(result.Proxies, result.Visitors); err != nil {
 		return fmt.Errorf("failed to set config source: %w", err)
@@ -180,7 +197,7 @@ func runClientWithAggregator(result *config.ClientConfigLoadResult, unsafeFeatur
 		return err
 	}
 
-	return startServiceWithAggregator(result.Common, aggregator, unsafeFeatures, cfgFilePath)
+	return startServiceWithAggregator(result.Common, aggregator, unsafeFeatures, cfgFilePath, extraRouteRegister)
 }
 
 func startServiceWithAggregator(
@@ -188,6 +205,7 @@ func startServiceWithAggregator(
 	aggregator *source.Aggregator,
 	unsafeFeatures *security.UnsafeFeatures,
 	cfgFile string,
+	extraRouteRegister func(subRouter *mux.Router, helper *httppkg.RouterRegisterHelper, svr *client.Service),
 ) error {
 	log.InitLogger(cfg.Log.To, cfg.Log.Level, int(cfg.Log.MaxDays), cfg.Log.DisablePrintColor)
 
@@ -200,6 +218,7 @@ func startServiceWithAggregator(
 		ConfigSourceAggregator: aggregator,
 		UnsafeFeatures:         unsafeFeatures,
 		ConfigFilePath:         cfgFile,
+		ExtraRouteRegister:     extraRouteRegister,
 	})
 	if err != nil {
 		return err
